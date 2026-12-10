@@ -1,0 +1,24 @@
+{
+  "notion": {
+    "parentPageId": "00000000000000000000000000000000",
+    "token": "${NOTION_TOKEN}"
+  },
+  "stateDir": ".bridge",
+  "pollMs": 3000,
+  "timeoutMs": 30000,
+  "retentionDays": 30,
+  "concurrency": 3,
+  "mcpServers": {
+    "example": {
+      "command": "node",
+      "args": [
+        "examples/echo-server.mjs"
+      ],
+      "allowTools": [
+        "echo"
+      ],
+      "allowResources": [],
+      "allowPrompts": []
+    }
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.bridge/
+bridge.json
+.env
+*.sqlite*
+*.log

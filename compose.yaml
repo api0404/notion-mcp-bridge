@@ -1,0 +1,11 @@
+services:
+  bridge:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./bridge-data:/data
+    # Optional: configure webhook.host=0.0.0.0 and terminate HTTPS at a reverse proxy.
+    # ports:
+    #   - "127.0.0.1:8787:8787"
