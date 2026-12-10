@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { createHmac,timingSafeEqual } from "node:crypto";
 import { type Config } from "./config.js";
-import { Notion, type Page, argumentsOf, belongs } from "./notion.js";
+import { Notion, argumentsOf, belongs } from "./notion.js";
 import { McpPool } from "./mcp.js";
 import { Receipts } from "./receipts.js";
 import { parseCommand, type Receipt, fail, propertyResult, Rejected, UUID, receiptJson } from "./protocol.js";
@@ -13,7 +13,7 @@ export function validSignature(body:Buffer,signature:unknown,secret:string){
 }
 export class Worker {
   private jobs=new Set<string>();
-  private queue=new Map<string,Page|undefined>();
+  private queue=new Set<string>();
   private active=new Set<Promise<void>>();
   private byRequest=new Map<string,Promise<string>>();
   private polling=false;
@@ -25,21 +25,21 @@ export class Worker {
   constructor(private config:Config,private notion:Notion,private pool:McpPool,private receipts:Receipts){
     const s=notion.state();this.source=s.dataSourceId;this.database=s.databaseId;
   }
-  private enqueue(id:string,page?:Page){
+  private enqueue(id:string){
     if(this.stopped||this.jobs.has(id)||!UUID.test(id)||this.queue.size>=1000)return;
-    this.queue.set(id,page);this.drain();
+    this.queue.add(id);this.drain();
   }
   private drain(){
     while(!this.stopped&&this.active.size<this.config.concurrency&&this.queue.size){
-      const [id,page]=this.queue.entries().next().value!;
+      const id=this.queue.values().next().value!;
       this.queue.delete(id);this.jobs.add(id);
-      const task=this.process(id,page).catch(()=>console.error("Command processing failed; polling will recover the receipt")).finally(()=>{
+      const task=this.process(id).catch(()=>console.error("Command processing failed; polling will recover the receipt")).finally(()=>{
         this.jobs.delete(id);this.active.delete(task);this.drain();
       });
       this.active.add(task);
     }
   }
-  private async process(id:string,page?:Page){
+  private async process(id:string){
     // Re-fetch even when found by polling to avoid executing a stale/cancelled row.
     const row=await this.notion.get(id);
     if(!belongs(row,this.source,this.database)||!row.properties.Submitted?.checkbox)return;
@@ -73,7 +73,7 @@ export class Worker {
   }
   async poll(){
     if(this.polling||this.stopped)return;this.polling=true;
-    try{for await(const row of this.notion.pending(this.source))this.enqueue(row.id,row);}
+    try{for await(const row of this.notion.pending(this.source))this.enqueue(row.id);}
     catch{console.error("Notion polling failed; will try again on next interval");}
     finally{this.polling=false;}
   }

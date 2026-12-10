@@ -51,9 +51,9 @@ export function readConfig(path: string, requireNotion = true): Config {
     const conf: ServerConfig = { allowTools: strings(s.allowTools,"allowTools"), allowResources: strings(s.allowResources,"allowResources"), allowPrompts: strings(s.allowPrompts,"allowPrompts") };
     if (s.command) {
       conf.command = expand(textField(s.command,"command"));
-      conf.args = strings(s.args,"args").map(expand);
-      // Command arguments are ordered and may contain duplicates.
-      if (Array.isArray(s.args)) conf.args = s.args.map(a => expand(textField(a,"arg",16000)));
+      // Preserve exact order, repeated flags and empty argument values.
+      if(s.args!==undefined && (!Array.isArray(s.args)||!s.args.every(a=>typeof a==="string"&&a.length<=16000))) reject("CONFIG","args must be an ordered string array");
+      conf.args = (s.args as string[]|undefined)?.map(expand)??[];
       conf.cwd = typeof s.cwd === "string" ? resolve(dirname(path),expand(s.cwd)) : dirname(resolve(path));
       conf.env = values(s.env,"env");
     } else {
@@ -81,6 +81,7 @@ export function readConfig(path: string, requireNotion = true): Config {
 }
 export function makeConfig(path: string, source: string, parent: string) {
   if (existsSync(path)) reject("CONFIG","Configuration already exists; edit it or run provision");
+  if(!/^[0-9a-f]{32}$/i.test(parent.replace(/-/g,""))) reject("CONFIG","Notion parent page ID is invalid");
   const imported: unknown = JSON.parse(readFileSync(source,"utf8"));
   if (!isRecord(imported) || !isRecord(imported.mcpServers)) reject("CONFIG","Expected a standard mcpServers object");
   const servers = Object.fromEntries(Object.entries(imported.mcpServers).map(([name,s]) => {

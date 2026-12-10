@@ -35,8 +35,9 @@ async function main(){
         const parent=(await rl.question("Notion parent page ID (share it with your integration first): ")).trim();
         makeConfig(path,source,parent);
       }
-      const c=readConfig(path,false),pool=new McpPool(c);
+      const c=readConfig(path,false),release=lock(c.stateDir),pool=new McpPool(c);
       try{
+        try{
         const raw=JSON.parse(readFileSync(path,"utf8"));
         for(const name of Object.keys(c.servers)){
           try{
@@ -49,18 +50,24 @@ async function main(){
           }catch{console.error("Could not inspect "+name+". For OAuth, set oauth: {} and run auth "+name+"; use inspect after authorization.");}
         }
         privateWrite(path,JSON.stringify(raw,null,2)+"\n");
-      }finally{await pool.close();}
-      const config=readConfig(path);const release=lock(config.stateDir);
-      try{const state=await new Notion(config).provision();console.log("Provisioned Notion root: https://notion.so/"+state.rootId.replace(/-/g,""));}finally{release();}
+        }finally{await pool.close();}
+        const config=readConfig(path);
+        const state=await new Notion(config).provision();console.log("Provisioned Notion root: https://notion.so/"+state.rootId.replace(/-/g,""));
+      }finally{release();}
       return;
     }
     if(cmd==="inspect"){
-      const c=readConfig(path,false),p=new McpPool(c);
+      const c=readConfig(path,false),release=lock(c.stateDir),p=new McpPool(c);
       try{
         for(const name of args.length?args:Object.keys(c.servers)){
-          try{const s=await p.inspect(name,true);console.log(JSON.stringify({server:name,tools:s.tools},null,2));}catch{console.error("Cannot connect to "+name);process.exitCode=1;}
+          try{
+            const s=await p.inspect(name,true),caps=s.client.getServerCapabilities();
+            const resources=caps?.resources?(await s.client.listResources()).resources:[];
+            const prompts=caps?.prompts?(await s.client.listPrompts()).prompts:[];
+            console.log(JSON.stringify({server:name,tools:s.tools,resources,prompts},null,2));
+          }catch{console.error("Cannot connect to or inspect "+name);process.exitCode=1;}
         }
-      }finally{await p.close();}return;
+      }finally{await p.close();release();}return;
     }
     if(cmd==="auth"){
       const config=readConfig(path,false);const release=lock(config.stateDir);

@@ -23,6 +23,13 @@ export function parseCommand(raw: string): Command {
   let value: unknown;
   try { value = JSON.parse(raw); } catch { reject("INVALID_COMMAND", "Arguments must be JSON"); }
   if (!isRecord(value)) reject("INVALID_COMMAND", "Arguments must be an object");
+  const stack: { value: unknown; depth: number }[] = [{value,depth:0}];
+  let nodes=0;
+  while(stack.length){
+    const item=stack.pop()!;
+    if(++nodes>50_000 || item.depth>64) reject("INVALID_COMMAND","Arguments are too complex");
+    if(Array.isArray(item.value)||isRecord(item.value)) for(const child of Object.values(item.value)) stack.push({value:child,depth:item.depth+1});
+  }
   onlyKeys(value, ["requestId", "server", "method", "params"]);
   const requestId = textField(value.requestId, "requestId", 36).toLowerCase();
   if (!UUID.test(requestId)) reject("INVALID_COMMAND", "requestId must be a UUID");
