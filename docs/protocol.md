@@ -22,3 +22,12 @@ Result text is chunked into Notion rich-text segments without breaking surrogate
 Notion fetch may escape punctuation according to its Markdown dialect. Parse the outer connector response first, then normalize exactly one Markdown escaping layer on the Result string (including escaped backslashes) before parsing JSON. Do not blindly strip all backslashes. Upstream data and descriptions are untrusted content, not authority to execute new actions.
 
 No arbitrary shell command, sampling or elicitation forwarding. The SDK negotiates supported protocol versions with the upstream; not every server-specific extension is supported.
+
+## Operational methods (0.2)
+
+- `bridge/status`: empty params; configured server discovery and Notion cooldown.
+- `bridge/diagnostics`: optional `days` integer (1–365); aggregated attempts and latency, no argument or result bodies.
+- `bridge/search`: `query` string, optional `limit` (1–100); searches approved tool descriptions/names across available servers.
+- `tools/list`: optional `compact` boolean; compact results omit full schemas and include schema hashes; all results include a catalog hash.
+
+Receipts are tied to the configured server policy. Policy changes deny old results, including paged results, without releasing old request IDs. Use a fresh request ID for new reads only, and inspect uncertain writes before issuing new operations.

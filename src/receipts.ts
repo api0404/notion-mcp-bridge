@@ -51,6 +51,11 @@ export class Receipts {
     // Keep tombstones forever: expiry must never make a write executable again.
     this.db.prepare("UPDATE receipts SET result=NULL WHERE updated < ? AND state!='running' AND result IS NOT NULL").run(Date.now()-days*86400000);
   }
+  policyRevision(hash:string):string {
+    const saved=this.state("policyHash");let revision=Number(this.state("policyRevision")??0);
+    if(saved!==hash){revision++;this.db.exec("BEGIN IMMEDIATE");try{this.setState("policyHash",hash);this.setState("policyRevision",String(revision));this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}}
+    return hash+":"+revision;
+  }
   state(key:string):string|undefined { return (this.db.prepare("SELECT value FROM bridge_state WHERE key=?").get(key) as {value:string}|undefined)?.value; }
   setState(key:string,value:string){this.db.prepare("INSERT INTO bridge_state VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,value);}
   attempt(a:{page:string;server:string;action:string;kind:string;trigger:string;started:number;execution:number;status:string;code?:string;replay:boolean;bytes:number;argsHash:string;resultHash:string}){

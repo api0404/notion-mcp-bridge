@@ -29,7 +29,7 @@ export class Worker {
     if(this.active.size||this.byRequest.size||this.queue.size)throw Error("Worker busy; retry reload when idle");
     const strip=(c:Config)=>({...c,servers:Object.fromEntries(Object.entries(c.servers).map(([name,s])=>[name,{...s,allowTools:[],allowResources:[],allowPrompts:[]}]))});
     if(digest(strip(next))!==digest(strip(this.config)))throw Error("Only allowlists can be reloaded; restart for other changes");
-    this.config.servers=next.servers;
+    this.config.servers=next.servers;this.pool.policy?.(this.receipts);
   }
   private enqueue(id:string,trigger:string,raw?:string){
     if(this.stopped||this.jobs.has(id)||!UUID.test(id)||this.queue.size>=1000)return;
@@ -66,17 +66,20 @@ export class Worker {
     }
     const lane=c.server??"@bridge";
     if(job.lane!==lane){this.queue.set(id,{id,trigger:job.trigger,lane});return;}
-    const started=Date.now(),policy=this.pool.policy?.()??"";
+    const started=Date.now(),policy=this.pool.policy?.(this.receipts)??"";
     if(!await this.unchanged(id,raw))return;
     const kind=await (this.pool.classify?.(c)??Promise.resolve("unknown" as const));
     const pending=this.byRequest.get(c.requestId);if(pending)await pending;
+    if(!await this.unchanged(id,raw))return;
+    // Re-check the in-flight map after asynchronous page I/O.
+    const concurrent=this.byRequest.get(c.requestId);if(concurrent)await concurrent;
     const claim=this.receipts.claim(c,policy);
     let result:string;
     if(!claim.fresh)result=claim.receipt;
     else{
       const run=async()=>{
         try{await this.notion.status(id,"Running");}
-        catch(e){this.receipts.release(c.requestId,policy);throw e;}
+        catch(e){this.receipts.release(c.requestId,policy);this.receipts.attempt({page:id,server:c.server??"bridge",action:c.method,kind,trigger:job.trigger,started,execution:Date.now()-started,status:"transport_error",code:"NOTION_PRE_DISPATCH",replay:false,bytes:0,argsHash:digest(raw),resultHash:""});throw e;}
         let receipt:Receipt;
         try{
           const response=await this.pool.dispatch(c,this.receipts);
@@ -91,7 +94,7 @@ export class Worker {
     }
     const receipt=JSON.parse(result) as Receipt;
     const published=propertyResult(result,c.requestId);
-    const attempt=this.receipts.attempt({page:id,server:c.server??"bridge",action:c.method==="tools/call"?String(c.params.name).slice(0,256):c.method,kind,trigger:job.trigger,started,execution:Date.now()-started,status:receipt.status,code:receipt.error?.code,replay:!claim.fresh,bytes:Buffer.byteLength(published),argsHash:digest(raw),resultHash:digest(published)});
+    const attempt=this.receipts.attempt({page:id,server:c.server??"bridge",action:c.method==="tools/call"?(typeof c.params.name==="string"&&/^[a-zA-Z0-9_.-]{1,256}$/.test(c.params.name)?c.params.name:"invalid_tool"):c.method,kind,trigger:job.trigger,started,execution:Date.now()-started,status:receipt.status,code:receipt.error?.code,replay:!claim.fresh,bytes:Buffer.byteLength(published),argsHash:digest(raw),resultHash:digest(published)});
     const ackStart=Date.now();
     if(!await this.unchanged(id,raw))return;
     await this.notion.status(id,receipt.status==="success"?"Success":receipt.status==="unknown"?"Unknown":"Error",published);

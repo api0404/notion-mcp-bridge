@@ -12,7 +12,7 @@ flowchart LR
   C <--> E[Local stdio MCP]
 ```
 
-**Status: early MVP, not yet a published npm package.** Native MCP is faster when available. This project is independent of Notion and OpenAI and does not change subscription entitlements. Availability depends on a Notion connector with create/fetch access to the private inbox.
+**Status: self-hosted 0.2.0, not yet a published npm package.** Native MCP is faster when available. This project is independent of Notion and OpenAI and does not change subscription entitlements. Availability depends on a Notion connector with create/fetch access to the private inbox.
 
 ## Quick start
 
@@ -55,7 +55,7 @@ For a zero-side-effect local example copy `bridge.example.json` to `bridge.json`
 }
 ```
 
-Use `node dist/cli.js inspect [server]` to see the full upstream tool catalog locally. Exact tool names are mandatory; empty lists deny all. Add exact resource URIs to `allowResources` and prompt names to `allowPrompts`. These permissions are independent of tool annotations. Configuration is trusted local operator input: do not import untrusted commands. Restart after config changes. Only explicitly specified environment variables plus the SDK's safe stdio environment are passed to child servers. HTTPS is required for remote URLs; HTTP is allowed for loopback only.
+Use `node dist/cli.js inspect [server]` to see the full upstream tool catalog locally. Exact tool names are mandatory; empty lists deny all. Add exact resource URIs to `allowResources` and prompt names to `allowPrompts`. These permissions are independent of tool annotations. Configuration is trusted local operator input: do not import untrusted commands. Send SIGHUP to reload exact allowlists while idle; restart for other configuration changes. Only explicitly specified environment variables plus the SDK's safe stdio environment are passed to child servers. HTTPS is required for remote URLs; HTTP is allowed for loopback only.
 
 Environment placeholders use the literal syntax `${NAME}`. Relative paths are resolved from the config directory. Keep config and state private, never commit credentials.
 
@@ -95,6 +95,10 @@ ChatGPT creates a row in Command Inbox with Name, Arguments (JSON), Submitted=tr
 ```
 
 Discover full input/output schemas using `tools/list`; optionally select names with `params.names`. The bridge forwards standard MCP calls through the official SDK. See [protocol reference](docs/protocol.md).
+
+## Operations and discovery
+
+Use `bridge/search` with `{"query":"keyword"}` to find approved tools across servers; `tools/list` accepts `compact:true` and returns schema/catalog fingerprints. MCP catalog pages are traversed with a bounded cursor guard. Use `bridge/status`, `bridge/diagnostics` (optional days, 1–365), or `node dist/cli.js diagnostics` for operational metrics. Set `diagnosticsPage:true` and rerun provision to create a managed Notion summary. Set `cleanup:{"enabled":true,"readDays":1,"writeDays":7,"errorDays":30}` to opt into bounded Notion Trash cleanup. Configure `serverConcurrency` (default 1) alongside global concurrency.
 
 ## Security and reliability
 

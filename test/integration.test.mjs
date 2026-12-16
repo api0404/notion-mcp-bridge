@@ -31,7 +31,7 @@ test("HTTP MCP discovery and forwarding with configured Authorization header",as
     let result,error;
     switch(r.method){
       case "initialize":result={protocolVersion:"2025-11-25",capabilities:{tools:{}},serverInfo:{name:"http-fixture",version:"1"}};break;
-      case "tools/list":result={tools:[{name:"echo",inputSchema:{type:"object",properties:{message:{type:"string"}},required:["message"]}}]};break;
+      case "tools/list":result=r.params?.cursor?{tools:[{name:"echo",inputSchema:{type:"object",properties:{message:{type:"string"}},required:["message"]}}]}:{tools:[{name:"hidden",inputSchema:{type:"object"}}],nextCursor:"second"};break;
       case "tools/call":toolCalls++;result={content:[{type:"text",text:r.params.arguments.message}]};break;
       default:error={code:-32601,message:"Method not found"};
     }
@@ -65,7 +65,7 @@ test("worker recovers a failed Notion acknowledgement, rejects foreign pages and
     }
   };
   const pool={dispatch:async()=>{calls++;await sleep(50);return {data:{content:[{type:"text",text:"saved"}]}};},close:async()=>{}};
-  const worker=new Worker({concurrency:3,pollMs:3000,retentionDays:30},notion,pool,db);
+  const worker=new Worker({concurrency:3,serverConcurrency:3,pollMs:3000,retentionDays:30},notion,pool,db);
   try{
     await worker.poll();await until(()=>patchFailed&&!!duplicate.result);
     assert.equal(calls,1);

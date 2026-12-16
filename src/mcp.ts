@@ -12,7 +12,7 @@ export class McpPool {
   private sessions = new Map<string,Connected>();
   private connecting = new Map<string,Promise<Connected>>();
   constructor(private config: Config) {}
-  policy(){return digest(this.config.servers);}
+  policy(receipts?:Receipts){const hash=digest(this.config.servers);return receipts?receipts.policyRevision(hash):hash;}
   async classify(c:Command):Promise<"read"|"write"|"unknown">{
     if(c.method!=="tools/call")return "read";
     const name=c.params.name;
@@ -24,7 +24,7 @@ export class McpPool {
     const tools:Tool[]=[];const seen=new Set<string>();let cursor:string|undefined;
     do{
       const page=await client.listTools(cursor?{cursor}:undefined,{timeout:this.config.timeoutMs});
-      tools.push(...page.tools);cursor=page.nextCursor;
+      tools.push(...page.tools);cursor=page.nextCursor??undefined;
       if(cursor){if(seen.has(cursor)||seen.size>=100)reject("CATALOG_LIMIT","Tool catalog pagination limit reached");seen.add(cursor);}
     }while(cursor);
     return tools;
@@ -97,7 +97,7 @@ export class McpPool {
       const id=textField(p.receiptId,"receiptId",36).toLowerCase();
       if(!UUID.test(id))reject("INVALID_ARGUMENT","Invalid receipt ID");
       if(p.offset!==undefined && typeof p.offset!=="number")reject("INVALID_ARGUMENT","offset must be a number");
-      return {data:receipts.read(id,(p.offset as number|undefined)??0,this.policy())};
+      return {data:receipts.read(id,(p.offset as number|undefined)??0,this.policy(receipts))};
     }
     const server=this.config.servers[c.server!];
     if(!server)reject("UNKNOWN_SERVER","Server not configured");
@@ -129,7 +129,7 @@ export class McpPool {
           if(!server.allowResources.length)reject("DENIED","No resources enabled");
           const {client}=await this.get(c.server!);
           const resources=[];let cursor:string|undefined;const seen=new Set<string>();
-          do{const page=await client.listResources(cursor?{cursor}:undefined,opts);resources.push(...page.resources);cursor=page.nextCursor;if(cursor){if(seen.has(cursor)||seen.size>=100)reject("CATALOG_LIMIT","Resource catalog pagination limit reached");seen.add(cursor);}}while(cursor);
+          do{const page=await client.listResources(cursor?{cursor}:undefined,opts);resources.push(...page.resources);cursor=page.nextCursor??undefined;if(cursor){if(seen.has(cursor)||seen.size>=100)reject("CATALOG_LIMIT","Resource catalog pagination limit reached");seen.add(cursor);}}while(cursor);
           return {data:{resources:resources.filter(r=>permitted(server.allowResources,r.uri))}};
         }
         case "resources/read":{
@@ -143,7 +143,7 @@ export class McpPool {
           if(!server.allowPrompts.length)reject("DENIED","No prompts enabled");
           const {client}=await this.get(c.server!);
           const prompts=[];let cursor:string|undefined;const seen=new Set<string>();
-          do{const page=await client.listPrompts(cursor?{cursor}:undefined,opts);prompts.push(...page.prompts);cursor=page.nextCursor;if(cursor){if(seen.has(cursor)||seen.size>=100)reject("CATALOG_LIMIT","Prompt catalog pagination limit reached");seen.add(cursor);}}while(cursor);
+          do{const page=await client.listPrompts(cursor?{cursor}:undefined,opts);prompts.push(...page.prompts);cursor=page.nextCursor??undefined;if(cursor){if(seen.has(cursor)||seen.size>=100)reject("CATALOG_LIMIT","Prompt catalog pagination limit reached");seen.add(cursor);}}while(cursor);
           return {data:{prompts:prompts.filter(r=>permitted(server.allowPrompts,r.name))}};
         }
         case "prompts/get":{
