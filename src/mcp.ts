@@ -2,7 +2,7 @@ import { Client, StreamableHTTPClientTransport, UnauthorizedError } from "@model
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { type Config, type ServerConfig } from "./config.js";
 import { LocalOAuth } from "./oauth.js";
-import { type Command, type RecordValue, isRecord, onlyKeys, textField, reject, Rejected, UUID } from "./protocol.js";
+import { type Command, type RecordValue, isRecord, onlyKeys, textField, reject, Rejected, UUID, digest } from "./protocol.js";
 import type { Receipts } from "./receipts.js";
 
 const permitted = (list: string[], name: string) => list.includes(name);
@@ -12,16 +12,33 @@ export class McpPool {
   private sessions = new Map<string,Connected>();
   private connecting = new Map<string,Promise<Connected>>();
   constructor(private config: Config) {}
+  policy(){return digest(this.config.servers);}
+  async classify(c:Command):Promise<"read"|"write"|"unknown">{
+    if(c.method!=="tools/call")return "read";
+    const name=c.params.name;
+    if(typeof name!=="string"||!this.config.servers[c.server!]?.allowTools.includes(name))return "unknown";
+    try{const t=(await this.inspect(c.server!)).tools.find(t=>t.name===name);return t?.annotations?.readOnlyHint===true?"read":t?"write":"unknown";}catch{return "unknown";}
+  }
+  private async listAllTools(client:Client):Promise<Tool[]> {
+    if(!client.getServerCapabilities()?.tools)return [];
+    const tools:Tool[]=[];const seen=new Set<string>();let cursor:string|undefined;
+    do{
+      const page=await client.listTools(cursor?{cursor}:undefined,{timeout:this.config.timeoutMs});
+      tools.push(...page.tools);cursor=page.nextCursor;
+      if(cursor){if(seen.has(cursor)||seen.size>=100)reject("CATALOG_LIMIT","Tool catalog pagination limit reached");seen.add(cursor);}
+    }while(cursor);
+    return tools;
+  }
   private async open(name: string): Promise<Connected> {
     const server = this.config.servers[name];
     if (!server) reject("UNKNOWN_SERVER","Server not configured");
-    const client = new Client({name:"notion-mcp-bridge",version:"0.1.0"},{versionNegotiation:{mode:"auto"}});
+    const client = new Client({name:"notion-mcp-bridge",version:"0.2.0"},{versionNegotiation:{mode:"auto"}});
     const transport = server.command
       ? new StdioClientTransport({command:server.command,args:server.args,cwd:server.cwd,env:server.env,stderr:"ignore"})
       : new StreamableHTTPClientTransport(new URL(server.url!),{requestInit:{headers:server.headers},...(server.oauth ? {authProvider:new LocalOAuth(this.config.stateDir,name,server,()=>{})} : {})});
     try {
       await client.connect(transport,{timeout:this.config.timeoutMs});
-      const tools = client.getServerCapabilities()?.tools ? (await client.listTools(undefined,{timeout:this.config.timeoutMs})).tools : [];
+      const tools = await this.listAllTools(client);
       const connected = {client,tools,checkedAt:Date.now()};
       this.sessions.set(name,connected);
       return connected;
@@ -44,7 +61,7 @@ export class McpPool {
   async inspect(name: string, refresh = false) {
     const session=await this.get(name);
     if(refresh || Date.now()-session.checkedAt > 30_000){
-      session.tools=session.client.getServerCapabilities()?.tools ? (await session.client.listTools(undefined,{timeout:this.config.timeoutMs})).tools : [];
+      session.tools=await this.listAllTools(session.client);
       session.checkedAt=Date.now();
     }
     return session;
@@ -66,12 +83,21 @@ export class McpPool {
   async dispatch(c: Command, receipts: Receipts): Promise<{data:unknown;isError?:boolean}> {
     const p=c.params;
     if(c.method==="bridge/list"){onlyKeys(p,[]);return {data:await this.discovery()};}
+    if(c.method==="bridge/diagnostics"){onlyKeys(p,["days"]);const days=p.days??7;if(typeof days!=="number"||!Number.isInteger(days)||days<1||days>365)reject("INVALID_ARGUMENT","days must be 1–365");return {data:receipts.diagnostics(days)};}
+    if(c.method==="bridge/status"){onlyKeys(p,[]);return {data:{version:"0.2.0",servers:await this.discovery(),notionCooldownUntil:Number(receipts.state("notionCooldown")??0)}};}
+    if(c.method==="bridge/search"){
+      onlyKeys(p,["query","limit"]);const q=textField(p.query,"query",200).toLowerCase();const limit=p.limit??30;
+      if(typeof limit!=="number"||!Number.isInteger(limit)||limit<1||limit>100)reject("INVALID_ARGUMENT","limit must be 1–100");
+      const catalog=await this.discovery();
+      const tools=catalog.servers.flatMap(s=>(s.tools??[]).filter(t=>(s.name+" "+t.name+" "+(t.description??"")).toLowerCase().includes(q)).map(t=>({server:s.name,...t})));
+      return {data:{tools:tools.slice(0,limit),total:tools.length,unavailable:catalog.servers.filter(s=>s.status!=="connected").map(s=>s.name)}};
+    }
     if(c.method==="bridge/result"){
       onlyKeys(p,["receiptId","offset"]);
       const id=textField(p.receiptId,"receiptId",36).toLowerCase();
       if(!UUID.test(id))reject("INVALID_ARGUMENT","Invalid receipt ID");
       if(p.offset!==undefined && typeof p.offset!=="number")reject("INVALID_ARGUMENT","offset must be a number");
-      return {data:receipts.read(id,(p.offset as number|undefined)??0)};
+      return {data:receipts.read(id,(p.offset as number|undefined)??0,this.policy())};
     }
     const server=this.config.servers[c.server!];
     if(!server)reject("UNKNOWN_SERVER","Server not configured");
@@ -79,10 +105,11 @@ export class McpPool {
     try {
       switch(c.method){
         case "tools/list":{
-          onlyKeys(p,["names"]);
+          onlyKeys(p,["names","compact"]);if(p.compact!==undefined&&typeof p.compact!=="boolean")reject("INVALID_ARGUMENT","compact must be boolean");
           if(p.names!==undefined && (!Array.isArray(p.names)||!p.names.every(n=>typeof n==="string"))) reject("INVALID_ARGUMENT","names must be a string array");
           const {tools}=await this.inspect(c.server!,true);
-          return {data:{tools:tools.filter(t=>permitted(server.allowTools,t.name)&&(!p.names||(p.names as string[]).includes(t.name)))}};
+          const selected=tools.filter(t=>permitted(server.allowTools,t.name)&&(!p.names||(p.names as string[]).includes(t.name)));
+          return {data:{catalogHash:digest(selected),tools:p.compact?selected.map(t=>({name:t.name,description:t.description,annotations:t.annotations,schemaHash:digest({input:t.inputSchema,output:t.outputSchema})})):selected}};
         }
         case "tools/call":{
           onlyKeys(p,["name","arguments"]);
@@ -101,8 +128,9 @@ export class McpPool {
           onlyKeys(p,[]);
           if(!server.allowResources.length)reject("DENIED","No resources enabled");
           const {client}=await this.get(c.server!);
-          const data=await client.listResources(undefined,opts);
-          return {data:{resources:data.resources.filter(r=>permitted(server.allowResources,r.uri))}};
+          const resources=[];let cursor:string|undefined;const seen=new Set<string>();
+          do{const page=await client.listResources(cursor?{cursor}:undefined,opts);resources.push(...page.resources);cursor=page.nextCursor;if(cursor){if(seen.has(cursor)||seen.size>=100)reject("CATALOG_LIMIT","Resource catalog pagination limit reached");seen.add(cursor);}}while(cursor);
+          return {data:{resources:resources.filter(r=>permitted(server.allowResources,r.uri))}};
         }
         case "resources/read":{
           onlyKeys(p,["uri"]);
@@ -114,8 +142,9 @@ export class McpPool {
           onlyKeys(p,[]);
           if(!server.allowPrompts.length)reject("DENIED","No prompts enabled");
           const {client}=await this.get(c.server!);
-          const data=await client.listPrompts(undefined,opts);
-          return {data:{prompts:data.prompts.filter(r=>permitted(server.allowPrompts,r.name))}};
+          const prompts=[];let cursor:string|undefined;const seen=new Set<string>();
+          do{const page=await client.listPrompts(cursor?{cursor}:undefined,opts);prompts.push(...page.prompts);cursor=page.nextCursor;if(cursor){if(seen.has(cursor)||seen.size>=100)reject("CATALOG_LIMIT","Prompt catalog pagination limit reached");seen.add(cursor);}}while(cursor);
+          return {data:{prompts:prompts.filter(r=>permitted(server.allowPrompts,r.name))}};
         }
         case "prompts/get":{
           onlyKeys(p,["name","arguments"]);
@@ -137,7 +166,7 @@ export async function authorize(config: Config,name: string,ask:(question:string
   if(!server?.url||!server.oauth)reject("CONFIG","Select an HTTP server with oauth enabled");
   let redirect:URL|undefined;
   const provider=new LocalOAuth(config.stateDir,name,server,url=>{redirect=url;});
-  let client=new Client({name:"notion-mcp-bridge",version:"0.1.0"},{versionNegotiation:{mode:"auto"}});
+  let client=new Client({name:"notion-mcp-bridge",version:"0.2.0"},{versionNegotiation:{mode:"auto"}});
   const transport=new StreamableHTTPClientTransport(new URL(server.url),{authProvider:provider,requestInit:{headers:server.headers}});
   try{
     try{await client.connect(transport,{timeout:config.timeoutMs});return;}
@@ -148,7 +177,7 @@ export async function authorize(config: Config,name: string,ask:(question:string
     if(callback.origin!==expected.origin||callback.pathname!==expected.pathname||!provider.lastState||callback.searchParams.get("state")!==provider.lastState||!callback.searchParams.has("code"))reject("AUTH_FAILED","Invalid OAuth callback or state");
     await transport.finishAuth(callback.searchParams);
     await client.close().catch(()=>{});
-    client=new Client({name:"notion-mcp-bridge",version:"0.1.0"},{versionNegotiation:{mode:"auto"}});
+    client=new Client({name:"notion-mcp-bridge",version:"0.2.0"},{versionNegotiation:{mode:"auto"}});
     await client.connect(new StreamableHTTPClientTransport(new URL(server.url),{authProvider:provider,requestInit:{headers:server.headers}}),{timeout:config.timeoutMs});
   }finally{await client.close().catch(()=>{});}
 }

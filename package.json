@@ -1,6 +1,6 @@
 {
   "name": "notion-mcp-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Expose existing MCP servers through a private Notion command inbox",
   "type": "module",
   "license": "MIT",

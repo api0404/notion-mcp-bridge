@@ -24,7 +24,7 @@ function lock(dir:string){
 }
 async function main(){
   if(cmd==="help"||cmd==="--help"){
-    console.log("notion-mcp-bridge [--config bridge.json] init | provision | inspect | auth <server> | start");
+    console.log("notion-mcp-bridge [--config bridge.json] init | provision | inspect | diagnostics | auth <server> | start");
     return;
   }
   const rl=createInterface({input:process.stdin,output:process.stdout});
@@ -73,6 +73,7 @@ async function main(){
       const config=readConfig(path,false);const release=lock(config.stateDir);
       try{await authorize(config,args[0]??"",q=>rl.question(q));console.log("MCP authorization successful");}finally{release();}return;
     }
+    if(cmd==="diagnostics"){const c=readConfig(path,false),db=new Receipts(c.stateDir,false);try{console.log(JSON.stringify(db.diagnostics(),null,2));}finally{db.close();}return;}
     const config=readConfig(path);
     if(cmd==="provision"){
       const release=lock(config.stateDir);
@@ -82,12 +83,13 @@ async function main(){
     rl.close();
     const release=lock(config.stateDir);
     let worker:Worker;
-    try{worker=new Worker(config,new Notion(config),new McpPool(config),new Receipts(config.stateDir));worker.start();}
+    try{const db=new Receipts(config.stateDir);worker=new Worker(config,new Notion(config,db),new McpPool(config),db);worker.start();}
     catch(error){release();throw error;}
     console.log("Bridge running; private Notion inbox is being monitored.");
     await new Promise<void>(resolve=>{
       let stopping=false;
       const stop=()=>{if(stopping)return;stopping=true;void worker.stop().finally(()=>{release();resolve();});};
+      process.on("SIGHUP",()=>{try{worker.reload(readConfig(path));console.log("Allowlists reloaded");}catch{console.error("Allowlist reload rejected; retry when idle or restart for other changes");}});
       process.once("SIGINT",stop);process.once("SIGTERM",stop);
     });
   }finally{rl.close();}

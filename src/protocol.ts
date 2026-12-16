@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 export type RecordValue = Record<string, unknown>;
 export const isRecord = (x: unknown): x is RecordValue => !!x && typeof x === "object" && !Array.isArray(x);
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const methods = ["bridge/list", "bridge/result", "tools/list", "tools/call", "resources/list", "resources/read", "prompts/list", "prompts/get"] as const;
+export const methods = ["bridge/list", "bridge/result", "bridge/status", "bridge/diagnostics", "bridge/search", "tools/list", "tools/call", "resources/list", "resources/read", "prompts/list", "prompts/get"] as const;
 export type Method = typeof methods[number];
 export type Command = { requestId: string; server?: string; method: Method; params: RecordValue };
 export type Receipt = { requestId: string; status: "success" | "error" | "unknown"; data?: unknown; error?: { code: string; message: string }; replayed?: boolean };
@@ -47,6 +47,7 @@ function canonical(x: unknown): string {
   if (isRecord(x)) return "{" + Object.keys(x).sort().map(k => JSON.stringify(k) + ":" + canonical(x[k])).join(",") + "}";
   return JSON.stringify(x) ?? "null";
 }
+export const digest = (value:unknown) => createHash("sha256").update(canonical(value)).digest("hex");
 export function fingerprint(command: Command) {
   return createHash("sha256").update(canonical({ server: command.server ?? null, method: command.method, params: command.params })).digest("hex");
 }

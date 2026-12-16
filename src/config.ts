@@ -10,6 +10,7 @@ export type ServerConfig = {
 export type Config = {
   stateDir: string; parentPageId: string; notionToken: string; dataSourceId?: string;
   pollMs: number; timeoutMs: number; retentionDays: number; concurrency: number;
+  serverConcurrency?: number; cleanup?: {readDays:number;writeDays:number;errorDays:number}; diagnosticsPage?: boolean;
   webhook?: { port: number; host: string; secret: string };
   servers: Record<string, ServerConfig>;
 };
@@ -77,7 +78,8 @@ export function readConfig(path: string, requireNotion = true): Config {
   const w = isRecord(raw.webhook) ? raw.webhook : undefined;
   const webhook = w && requireNotion ? { port: number(w.port,8787,1,65535), host: typeof w.host === "string" ? w.host : "127.0.0.1", secret: expand(typeof w.secret === "string" ? w.secret : "\${NOTION_WEBHOOK_SECRET}") } : undefined;
   if (webhook && !webhook.secret) reject("CONFIG","Webhook secret is required");
-  return { stateDir, parentPageId, notionToken, dataSourceId: typeof notion.dataSourceId === "string" ? notion.dataSourceId : undefined, pollMs:number(raw.pollMs,webhook ? 60_000 : 3_000,1000,600_000), timeoutMs:number(raw.timeoutMs,30_000,1000,300_000), retentionDays:number(raw.retentionDays,30,1,3650), concurrency:number(raw.concurrency,3,1,8), webhook, servers };
+  const cleanup = isRecord(raw.cleanup) && raw.cleanup.enabled === true ? {readDays:number(raw.cleanup.readDays,1,1,365),writeDays:number(raw.cleanup.writeDays,7,1,365),errorDays:number(raw.cleanup.errorDays,30,1,365)} : undefined;
+  return { serverConcurrency:number(raw.serverConcurrency,1,1,8), cleanup, diagnosticsPage:raw.diagnosticsPage===true, stateDir, parentPageId, notionToken, dataSourceId: typeof notion.dataSourceId === "string" ? notion.dataSourceId : undefined, pollMs:number(raw.pollMs,webhook ? 60_000 : 3_000,1000,600_000), timeoutMs:number(raw.timeoutMs,30_000,1000,300_000), retentionDays:number(raw.retentionDays,30,1,3650), concurrency:number(raw.concurrency,3,1,8), webhook, servers };
 }
 export function makeConfig(path: string, source: string, parent: string) {
   if (existsSync(path)) reject("CONFIG","Configuration already exists; edit it or run provision");
