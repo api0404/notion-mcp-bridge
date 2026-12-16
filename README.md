@@ -104,7 +104,7 @@ Use `bridge/search` with `{"query":"keyword"}` to find approved tools across ser
 
 - Private single-operator instance. Anyone who can submit to the inbox can invoke enabled tools. The bridge cannot identify the ChatGPT user from a Notion row.
 - Explicit allowlists, no wildcard permission, no remote server configuration or shell execution from the inbox. Approved upstream tools can still be dangerous.
-- SQLite claims a request ID before forwarding and stores its result before acknowledgement. Same-ID replays return the original result, conflicts are rejected. A crash or transport failure after dispatch can have an unknown outcome; no automatic upstream retry. Expiry preserves ID tombstones.
+- SQLite claims a request ID before forwarding and stores its result before acknowledgement. Same-ID replays return the original result, conflicts are rejected. Pre-dispatch reservations can be recovered safely; a crash or transport failure after dispatch can have an unknown outcome; no automatic upstream retry. Expiry preserves ID tombstones.
 - OAuth credentials encrypted locally with AES-256-GCM. Tool outputs are persisted in SQLite and Notion, so only expose data appropriate for both systems.
 - Polling works without public endpoints; optional HMAC-signed webhooks accelerate delivery. See [operations](docs/operations.md).
 - No claim of exactly-once execution across arbitrary MCP servers. No sampling, elicitation, interactive MCP Apps or arbitrary binary transport in this MVP. Notion latency and connector availability are outside the bridge's control.

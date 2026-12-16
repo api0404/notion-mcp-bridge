@@ -17,7 +17,9 @@ test("policy change protects receipts and preserves tombstones",()=>{
     assert.match(db.claim(c,"b").receipt,/POLICY_CHANGED/);
     assert.throws(()=>db.read(c.requestId,0,"b"),/policy changed/);
     assert.equal(db.claim(c,"a").fresh,false);
-    const second={...c,requestId:randomUUID()};db.claim(second,"a");db.release(second.requestId,"a");assert.equal(db.claim(second,"a").fresh,true);
+    assert.notEqual(db.policyRevision("a"),db.policyRevision("b"));
+    const revision=db.policyRevision("a");assert.equal(db.policyRevision("a"),revision);
+    const second={...c,requestId:randomUUID()};db.claim(second,"a",true);db.release(second.requestId,"a");assert.equal(db.claim(second,"a").fresh,true);
   }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });
 test("diagnostics distinguish unacknowledged execution; cleanup only tracks acknowledged rows",()=>{
@@ -47,4 +49,16 @@ test("pre-dispatch Notion failure does not consume request; changed row is not a
     await worker.poll();await sleep(50);assert.equal(calls,1);assert.equal(ack,0);
     await worker.poll();await sleep(50);assert.equal(calls,1);assert.equal(ack,1);
   }finally{await worker.stop();rmSync(dir,{recursive:true,force:true});}
+});
+
+test("crash recovery only reopens reservations that never crossed dispatch boundary",()=>{
+  const dir=mkdtempSync(join(tmpdir(),"bridge-reserved-"));
+  let db=new Receipts(dir);
+  const c={requestId:randomUUID(),server:"x",method:"tools/call",params:{name:"write"}},dispatched={...c,requestId:randomUUID()};
+  try{
+    db.claim(c,"a",true);db.claim(dispatched,"a",true);db.beginDispatch(dispatched.requestId,"a");
+    db.close();db=new Receipts(dir);
+    assert.equal(db.claim(c,"a",true).fresh,true);
+    assert.match(db.claim(dispatched,"a",true).receipt,/OUTCOME_UNKNOWN/);
+  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });

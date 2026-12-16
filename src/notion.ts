@@ -38,7 +38,12 @@ export class Notion {
     try{for(;;){const wait=Math.max(this.next,this.cooldown)-Date.now();if(wait<=0)break;await sleep(wait);}this.next=Date.now()+340;}finally{release();}
   }
   async trash(id:string){await this.api("PATCH","/pages/"+id,{in_trash:true});}
-  async updateDiagnostics(data:unknown){const state=this.state();if(!state.diagnosticsBlockId)return;await this.api("PATCH","/blocks/"+state.diagnosticsBlockId,{paragraph:{rich_text:rich(JSON.stringify(data,null,2).slice(0,12000))}});}
+  async updateDiagnostics(data:ReturnType<Receipts["diagnostics"]>){
+    const state=this.state();if(!state.diagnosticsBlockId)return;
+    const fmt=(n:number|null)=>n===null?"n/a":n+" ms";
+    const lines=["Last updated: "+new Date().toISOString(),"Last "+data.days+" days: "+data.attempts+" attempts / "+data.success+" acknowledged successes / "+data.errors+" errors / "+data.unacknowledged+" unacknowledged","Execution P50 / P95 / P99: "+[data.executionP50,data.executionP95,data.executionP99].map(fmt).join(" / "),"Acknowledgement P50: "+fmt(data.ackP50),"Replays: "+data.replays+" | Webhooks: "+data.webhooks,"","Servers (top 20):",...Object.entries(data.byServer).sort((a,b)=>b[1].attempts-a[1].attempts).slice(0,20).map(([name,s])=>name+": "+s.attempts+" attempts, "+s.errors+" errors, P95 "+fmt(s.executionP95)),"","Tools (top 20):",...Object.entries(data.byAction).sort((a,b)=>b[1].attempts-a[1].attempts).slice(0,20).map(([name,s])=>name+": "+s.attempts+" attempts, P95 "+fmt(s.executionP95))];
+    await this.api("PATCH","/blocks/"+state.diagnosticsBlockId,{paragraph:{rich_text:rich(lines.join("\n"))}});
+  }
   async api<T>(method:string,path:string,body?:unknown):Promise<T>{
     // Notion integration budget: pace requests globally per instance.
     for(let attempt=0;attempt<5;attempt++){

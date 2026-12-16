@@ -18,20 +18,23 @@ export class Receipts {
       CREATE TABLE IF NOT EXISTS attempts (id INTEGER PRIMARY KEY, page TEXT NOT NULL, server TEXT NOT NULL, action TEXT NOT NULL, kind TEXT NOT NULL, trigger TEXT NOT NULL, started INTEGER NOT NULL, execution INTEGER NOT NULL, status TEXT NOT NULL, code TEXT, replay INTEGER NOT NULL, bytes INTEGER NOT NULL, ack INTEGER, args_hash TEXT NOT NULL, result_hash TEXT);
       CREATE INDEX IF NOT EXISTS attempts_started ON attempts(started);
       CREATE TABLE IF NOT EXISTS acknowledgements (page TEXT PRIMARY KEY, args_hash TEXT NOT NULL, result_hash TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, acknowledged INTEGER NOT NULL, checked INTEGER NOT NULL DEFAULT 0);`);
-    if (recover) this.db.exec("UPDATE receipts SET state='unknown', updated=unixepoch()*1000 WHERE state='running'");
+    if (recover) this.db.exec("DELETE FROM receipts WHERE state='reserved'; UPDATE receipts SET state='unknown', updated=unixepoch()*1000 WHERE state='running'");
   }
-  claim(command: Command, policy = ""): { fresh: true } | { fresh: false; receipt: string } {
+  claim(command: Command, policy = "", reserve = false): { fresh: true } | { fresh: false; receipt: string } {
     const fp = fingerprint(command);
-    const changed = this.db.prepare("INSERT OR IGNORE INTO receipts (id,fingerprint,state,result,updated,policy) VALUES (?,?,'running',NULL,?,?)").run(command.requestId,fp,Date.now(),policy).changes;
+    const changed = this.db.prepare("INSERT OR IGNORE INTO receipts (id,fingerprint,state,result,updated,policy) VALUES (?,?,?,NULL,?,?)").run(command.requestId,fp,reserve?"reserved":"running",Date.now(),policy).changes;
     if (changed) return {fresh:true};
     const row = this.db.prepare("SELECT * FROM receipts WHERE id=?").get(command.requestId) as Row;
     if (row.fingerprint !== fp) return {fresh:false,receipt:receiptJson(fail(command.requestId,"REQUEST_ID_CONFLICT","This request ID was already used with different arguments"))};
     if (row.policy !== policy) return {fresh:false,receipt:receiptJson(fail(command.requestId,"POLICY_CHANGED","Access policy changed; original receipt cannot be disclosed. Do not retry an uncertain write under a new ID."))};
-    if (row.state === "running") return {fresh:false,receipt:receiptJson(fail(command.requestId,"IN_PROGRESS","The original request is still in progress","unknown"))};
+    if (row.state === "running" || row.state === "reserved") return {fresh:false,receipt:receiptJson(fail(command.requestId,"IN_PROGRESS","The original request is still in progress","unknown"))};
     if (!row.result) return {fresh:false,receipt:receiptJson(fail(command.requestId,row.state === "unknown" ? "OUTCOME_UNKNOWN" : "RECEIPT_EXPIRED","Original response unavailable; the operation will not be executed again",row.state === "unknown" ? "unknown" : "error"))};
     return {fresh:false,receipt:row.result};
   }
-  release(id:string, policy:string) { this.db.prepare("DELETE FROM receipts WHERE id=? AND policy=? AND state='running'").run(id,policy); }
+  release(id:string, policy:string) { this.db.prepare("DELETE FROM receipts WHERE id=? AND policy=? AND state='reserved'").run(id,policy); }
+  beginDispatch(id:string,policy:string){
+    if(!this.db.prepare("UPDATE receipts SET state='running',updated=? WHERE id=? AND policy=? AND state='reserved'").run(Date.now(),id,policy).changes)throw Error("Dispatch reservation lost");
+  }
   finish(receipt: Receipt): string {
     const result = receiptJson(receipt);
     const state = (JSON.parse(result) as Receipt).status;
@@ -49,7 +52,7 @@ export class Receipts {
   }
   expire(days: number) {
     // Keep tombstones forever: expiry must never make a write executable again.
-    this.db.prepare("UPDATE receipts SET result=NULL WHERE updated < ? AND state!='running' AND result IS NOT NULL").run(Date.now()-days*86400000);
+    this.db.prepare("UPDATE receipts SET result=NULL WHERE updated < ? AND state NOT IN ('running','reserved') AND result IS NOT NULL").run(Date.now()-days*86400000);
   }
   policyRevision(hash:string):string {
     const saved=this.state("policyHash");let revision=Number(this.state("policyRevision")??0);
@@ -73,7 +76,7 @@ export class Receipts {
     const percentile=(xs:number[],p:number)=>{xs.sort((a,b)=>a-b);return xs.length?xs[Math.ceil(xs.length*p)-1]:null;};
     const summarize=(rs:typeof rows)=>({attempts:rs.length,success:rs.filter(r=>r.status==="success"&&r.ack!==null).length,unacknowledged:rs.filter(r=>r.ack===null).length,errors:rs.filter(r=>r.status!=="success").length,replays:rs.filter(r=>r.replay===1).length,webhooks:rs.filter(r=>r.trigger==="webhook").length,executionP50:percentile(rs.map(r=>Number(r.execution)),.5),executionP95:percentile(rs.map(r=>Number(r.execution)),.95),executionP99:percentile(rs.map(r=>Number(r.execution)),.99),ackP50:percentile(rs.filter(r=>r.ack!==null).map(r=>Number(r.ack)),.5)});
     const groups=(key:"server"|"action"|"code")=>Object.fromEntries([...new Set(rows.map(r=>String(r[key]??"none")))].map(k=>[k,summarize(rows.filter(r=>String(r[key]??"none")===k))]));
-    return {days,...summarize(rows),byServer:groups("server"),byAction:groups("action"),byError:groups("code")};
+    return {days,...summarize(rows),byServer:groups("server"),byAction:groups("action"),byError:groups("code"),daily:Object.fromEntries([...new Set(rows.map(r=>new Date(Number(r.started)).toISOString().slice(0,10)))].map(day=>[day,summarize(rows.filter(r=>new Date(Number(r.started)).toISOString().slice(0,10)===day))]))};
   }
   cleanupCandidates(policy:{readDays:number;writeDays:number;errorDays:number}){
     const now=Date.now();return this.db.prepare("SELECT * FROM acknowledgements WHERE acknowledged < ? - 86400000 * CASE WHEN status!='success' THEN ? WHEN kind='read' THEN ? ELSE ? END AND checked < ? ORDER BY acknowledged LIMIT 10").all(now,policy.errorDays,policy.readDays,policy.writeDays,now-86400000) as {page:string;args_hash:string;result_hash:string}[];

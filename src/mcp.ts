@@ -11,6 +11,7 @@ type Connected = { client: Client; tools: Tool[]; checkedAt: number };
 export class McpPool {
   private sessions = new Map<string,Connected>();
   private connecting = new Map<string,Promise<Connected>>();
+  private refreshing = new Map<string,Promise<Tool[]>>();
   constructor(private config: Config) {}
   policy(receipts?:Receipts){const hash=digest(this.config.servers);return receipts?receipts.policyRevision(hash):hash;}
   async classify(c:Command):Promise<"read"|"write"|"unknown">{
@@ -61,7 +62,9 @@ export class McpPool {
   async inspect(name: string, refresh = false) {
     const session=await this.get(name);
     if(refresh || Date.now()-session.checkedAt > 30_000){
-      session.tools=await this.listAllTools(session.client);
+      let pending=this.refreshing.get(name);
+      if(!pending){pending=this.listAllTools(session.client).finally(()=>this.refreshing.delete(name));this.refreshing.set(name,pending);}
+      session.tools=await pending;
       session.checkedAt=Date.now();
     }
     return session;
@@ -71,7 +74,7 @@ export class McpPool {
     this.sessions.delete(name);
     if(s) await s.client.close().catch(()=>{});
   }
-  async close() { await Promise.all([...this.sessions.keys()].map(n=>this.drop(n))); }
+  async close() { await Promise.allSettled([...this.connecting.values(),...this.refreshing.values()]); await Promise.all([...this.sessions.keys()].map(n=>this.drop(n))); }
   async discovery() {
     return {servers: await Promise.all(Object.entries(this.config.servers).map(async ([name,conf])=>{
       try {

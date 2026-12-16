@@ -69,17 +69,21 @@ export class Worker {
     const started=Date.now(),policy=this.pool.policy?.(this.receipts)??"";
     if(!await this.unchanged(id,raw))return;
     const kind=await (this.pool.classify?.(c)??Promise.resolve("unknown" as const));
-    const pending=this.byRequest.get(c.requestId);if(pending)await pending;
+    const pending=this.byRequest.get(c.requestId);if(pending)await pending.catch(()=>{});
     if(!await this.unchanged(id,raw))return;
     // Re-check the in-flight map after asynchronous page I/O.
-    const concurrent=this.byRequest.get(c.requestId);if(concurrent)await concurrent;
-    const claim=this.receipts.claim(c,policy);
+    const concurrent=this.byRequest.get(c.requestId);if(concurrent)await concurrent.catch(()=>{});
+    const claim=this.receipts.claim(c,policy,true);
     let result:string;
     if(!claim.fresh)result=claim.receipt;
     else{
       const run=async()=>{
-        try{await this.notion.status(id,"Running");}
+        try{
+          await this.notion.status(id,"Running");
+          if(!await this.unchanged(id,raw)){this.receipts.release(c.requestId,policy);throw new Rejected("SUBMISSION_CHANGED","Submission changed before dispatch");}
+        }
         catch(e){this.receipts.release(c.requestId,policy);this.receipts.attempt({page:id,server:c.server??"bridge",action:c.method,kind,trigger:job.trigger,started,execution:Date.now()-started,status:"transport_error",code:"NOTION_PRE_DISPATCH",replay:false,bytes:0,argsHash:digest(raw),resultHash:""});throw e;}
+        this.receipts.beginDispatch(c.requestId,policy);
         let receipt:Receipt;
         try{
           const response=await this.pool.dispatch(c,this.receipts);
